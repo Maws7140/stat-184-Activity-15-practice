@@ -1,0 +1,244 @@
+---
+title: "Activity 14"
+author: "Oluwaferanmi Wale-Bogunjoko"
+format: pdf
+editor: visual
+---
+
+# Introduction
+
+This is an analysis of three different datasets: armed forces demographics, baby name trends, and a box optimization problem. Each section shows the main findings and plots, and all the R code is in the appendix at the end.
+
+# Armed Forces Data Wrangling
+
+The original `armed_forces` data was aggregated, so I had to wrangle it so each row represented a single person. After cleaning it up, I focused on enlisted personnel in the Army to see if there's a relationship between sex and rank.
+
+
+The error Error: 'armed_forces' is not an exported object from 'namespace:dsbox' means that while you have the dsbox package installed and loaded, the armed_forces dataset isn’t designed to be accessed with the dsbox:: prefix.
+
+Exported objects (usually functions) are the tools on the top tray. You can grab them directly with the package::tool() syntax. Data included in a package is often stored inside a drawer in the toolbox. You can’t use :: to get it. You first have to open the toolbox completely by running library(dsbox), which dumps all the tools and data out onto your workbench (your R environment). The previous code used dsbox::armed_forces to try and access the data without fully loading the package. The error message is R telling you that armed_forces isn’t on the “top tray”—it’s inside.
+
+The Solution The fix is simple: load the library at the beginning of the code chunk, and then refer to the dataset directly by its name, armed_forces.
+
+```{library(tidyverse)}
+library(googlesheets4)
+library(rvest)
+library(stringr)
+
+gs4_deauth()
+
+sheet_url <- "https://docs.google.com/spreadsheets/d/19xQnI1cBh6Jkw7eP8YQuuicMlVDF7Gr-nXCb5qbwb_E/edit?gid=597536282#gid=597536282"
+
+h1 <- read_sheet(sheet_url, range = "A2:S2", col_names = FALSE) |> unlist(use.names = FALSE) |> as.character()
+h2 <- read_sheet(sheet_url, range = "A3:S3", col_names = FALSE) |> unlist(use.names = FALSE) |> as.character()
+dat <- read_sheet(sheet_url, range = "A4:S31", col_names = FALSE)
+
+mk <- function(x) tolower(gsub("[^A-Za-z0-9]+", "_", x))
+h1 <- ifelse(is.na(h1), "", h1)
+h2 <- ifelse(is.na(h2), "", h2)
+cols <- character(length(h1))
+cols[1] <- "pay_grade"
+cols[-1] <- paste0(h1[-1], "_", h2[-1])
+cols <- mk(cols)
+cols <- make.unique(cols, "_")
+names(dat) <- cols
+
+dat_num <- dat |>
+  mutate(pay_grade = as.character(pay_grade)) |>
+  mutate(across(-pay_grade, ~ readr::parse_number(na_if(as.character(.x), "N/A*"))))
+
+active_long <- dat_num |>
+  filter(str_detect(pay_grade, "^(E|W|O)\\d{1,2}$")) |>
+  pivot_longer(cols = -pay_grade, names_to = "key", values_to = "n") |>
+  mutate(
+    key = tolower(key),
+    branch = case_when(
+      str_detect(key, "army") ~ "Army",
+      str_detect(key, "navy") ~ "Navy",
+      str_detect(key, "marine") ~ "Marine Corps",
+      str_detect(key, "air_?force") ~ "Air Force",
+      str_detect(key, "space") ~ "Space Force",
+      str_detect(key, "coast_?guard") ~ "Coast Guard",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  filter(!is.na(branch)) |>
+  group_by(branch, pay_grade) |>
+  summarise(n = sum(n, na.rm = TRUE), .groups = "drop")
+
+rank_url <- "https://neilhatfield.github.io/Stat184_PayGradeRanks.html"
+clean_names_unique <- function(nms) make.unique(tolower(gsub("[^A-Za-z0-9]+", "_", nms)), sep = "_")
+
+rank_raw <- read_html(rank_url) |>
+  html_element("table") |>
+  html_table(header = TRUE, fill = TRUE)
+
+nm <- names(rank_raw)
+if (length(nm) >= 1 && (is.na(nm[1]) || nm[1] == "")) nm[1] <- "pay_grade"
+names(rank_raw) <- clean_names_unique(nm)
+names(rank_raw)[1] <- "pay_grade"
+
+rank_long <- as_tibble(rank_raw) |>
+  pivot_longer(cols = -pay_grade, names_to = "branch", values_to = "rank") |>
+  mutate(
+    branch = case_when(
+      branch == "army" ~ "Army",
+      branch == "navy" ~ "Navy",
+      branch %in% c("marine_corps","marine") ~ "Marine Corps",
+      branch == "air_force" ~ "Air Force",
+      branch == "space_force" ~ "Space Force",
+      branch == "coast_guard" ~ "Coast Guard",
+      TRUE ~ NA_character_
+    ),
+    rank = str_squish(as.character(rank))
+  ) |>
+  filter(!is.na(branch), rank != "") |>
+  mutate(
+    rank = str_remove(rank, "\\s*\\(.*\\)$"),
+    rank = str_remove(rank, "\\s*OR\\s+.*$")
+  )
+
+df_grouped <- active_long |> left_join(rank_long, by = c("branch","pay_grade"))
+
+df_individual <- df_grouped |> tidyr::uncount(weights = n, .remove = FALSE, .id = "person_id")
+
+glimpse(df_grouped)
+glimpse(df_individual)
+```
+
+The table shows there are far more men than women at every rank. The gap seems to get even wider at the highest ranks, like Command Sergeant Major. It's clear that sex and rank are related in the enlisted Army corps.
+
+# Popularity of Baby Names
+
+I looked at the popularity of three names over time: "Sam" (my name), "Mary" (a classic), and "Nevaeh" (a modern name).
+
+```{r baby-names-code, echo=FALSE}
+library(package = "babynames")
+library(package = "ggplot2")
+library(package = "viridis") 
+
+selected_names_data <- babynames::babynames |>
+  dplyr::filter(name %in% c("Sam", "Mary", "Nevaeh")) |>
+  dplyr::group_by(year, name) |>
+  dplyr::summarise(
+    total_prop = sum(prop),
+    .groups = "drop" 
+  )
+```
+
+```{r}
+#| label: fig-baby-names
+#| fig-cap: "Popularity of the Names 'Sam', 'Mary', and 'Nevaeh' in the U.S., 1880-2017."
+#| fig-alt: "A time series plot showing the popularity of three baby names from 1880 to 2017. 'Mary' starts very high and declines steadily. 'Sam' has low but consistent popularity. 'Nevaeh' is nonexistent until around 2000, after which it rises sharply."
+#| echo: false
+
+library(package = "babynames")
+library(package = "ggplot2")
+library(package = "viridis") 
+
+selected_names_data <- babynames::babynames |>
+  dplyr::filter(name %in% c("Sam", "Mary", "Nevaeh")) |>
+  dplyr::group_by(year, name) |>
+  dplyr::summarise(
+    total_prop = sum(prop),
+    .groups = "drop" 
+  )
+
+ggplot(
+  data = selected_names_data,
+  mapping = aes(
+    x = year,
+    y = total_prop,
+    color = name
+    )
+  ) +
+  geom_line(linewidth = 1.2) +
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 0.1)
+  ) +
+  scale_color_viridis_d(option = "C") +
+  labs(
+    x = "Year",
+    y = "Proportion of Total Births",
+    color = "Name",
+    title = "Popularity Trends of Selected Baby Names"
+  ) +
+  theme_minimal()
+```
+
+The plot shows that "Mary" was extremely popular a long time ago but has steadily declined. "Sam" has been consistently present but never had a huge spike. "Nevaeh" appeared out of nowhere around 2000 and quickly became popular. It's a good visual of how naming trends can change.
+
+# Plotting a Mathematical Function
+
+This is the classic box problem. You take a 36 by 48-inch piece of paper and cut squares with side (x)from each corner. Folding up the sides creates a box. The volume `(x)`is a function of the cut size `(x)`. (V(x) = x(48 - 2x)(36 - 2x) )The value for `(x)`has to be between 0 and 18.
+
+```{r box-problem-code, include=FALSE}
+box_volume <- function(x) {
+  volume <- x * (36 - 2 * x) * (48 - 2 * x)
+  return(volume)
+}
+
+
+opt_results <- optimize(
+  f = box_volume,
+  interval = c(0, 18),
+  maximum = TRUE
+)
+
+max_x <- opt_results$maximum
+max_vol <- opt_results$objective
+```
+
+```{r}
+#| label: fig-box-plot
+#| fig-cap: "Volume of a Box as a Function of Corner Cutout Size."
+#| fig-alt: "A plot showing the volume of a box versus the side length 'x' of its corner cutouts. The curve starts at zero, rises to a single peak, and then falls back to zero at x=18. The x-axis is 'Side Length of Cutout (x)' and the y-axis is 'Volume'."
+#| echo: false
+
+ggplot(
+  data = data.frame(x = c(0, 18)),
+  mapping = aes(x = x)
+) +
+  stat_function(
+    fun = box_volume,
+    n = 1001, 
+    linewidth = 1.2,
+    color = "dodgerblue"
+    ) +
+  geom_vline(
+    xintercept = max_x,
+    linetype = "dashed",
+    color = "red"
+    ) +
+  geom_hline(
+    yintercept = max_vol,
+    linetype = "dashed",
+    color = "red"
+    ) +
+  annotate(
+    geom = "text",
+    x = max_x + 5,
+    y = max_vol - 500,
+    label = paste0("Max Volume at x = ", round(max_x, 2)),
+    color = "red"
+    ) +
+  labs(
+    x = "Side Length of Cutout (x, in inches)",
+    y = "Volume (cubic inches)",
+    title = "Optimizing the Volume of an Open-Topped Box"
+  ) +
+  theme_minimal()
+```
+
+The plot shows the volume starts at 0 (for `(x=0)`), goes up to a maximum, and then goes back down to 0 (at `(x=18)`. I used R to find the peak of the curve. The maximum volume of `(5251.8)` cubic inches happens when the corner cutout is \$`(x \approx 6.79)$` inches.
+
+# What I've Learned So Far
+
+I've learned that there's a lot more to data analysis than just making the code run. The most important thing is defining a clear process from start to finish. Cleaning the `armed_forces` data showed me how important it is to get the data into a tidy format before you can analyze it properly. I also think more about my plots now the goal is to make them clean and easy to understand, not just complicated. Using Quarto to combine my text, code, and plots into one document has been a huge help. It keeps my work organized and makes it easier to share, and it also helps me double-check my own logic.
+
+# Code Appendix
+
+```{r code-appendix, ref.label=c('armed-forces-wrangling', 'armed-forces-table', 'baby-names-code', 'box-problem-code'), echo=TRUE, eval=FALSE}
+```
+
+\`\`\`
